@@ -49,6 +49,52 @@ let usersCollection;
 let donorsCollection;
 let bloodRequestsCollection;
 
+// Function to create permanent admin
+async function createPermanentAdmin() {
+  try {
+    const adminEmail = process.env.ADMIN_EMAIL 
+    const adminPassword = process.env.ADMIN_PASSWORD 
+    const adminName = process.env.ADMIN_NAME 
+    
+    // Check if admin already exists
+    const existingAdmin = await usersCollection.findOne({ email: adminEmail });
+    
+    if (!existingAdmin) {
+      // Create admin user
+      const adminUser = {
+        name: adminName,
+        email: adminEmail,
+        password: adminPassword, // In real app, hash this password
+        phone: '+1234567890',
+        address: 'Admin Office',
+        bloodGroup: 'O+',
+        role: 'admin',
+        isDonor: false,
+        createdAt: new Date(),
+        isPermanentAdmin: true
+      };
+      
+      const result = await usersCollection.insertOne(adminUser);
+      console.log(`✅ Permanent Admin created successfully!`);
+      console.log(`   Email: ${adminEmail}`);
+      console.log(`   Password: ${adminPassword}`);
+      console.log(`   Name: ${adminName}`);
+    } else {
+      // Ensure existing admin has correct role
+      if (existingAdmin.role !== 'admin') {
+        await usersCollection.updateOne(
+          { email: adminEmail },
+          { $set: { role: 'admin', isPermanentAdmin: true } }
+        );
+        console.log(`✅ Updated existing user to admin role`);
+      }
+      console.log(`✅ Permanent Admin already exists: ${adminEmail}`);
+    }
+  } catch (error) {
+    console.error('Error creating permanent admin:', error);
+  }
+}
+
 async function run() {
   try {
     await client.connect();
@@ -58,7 +104,9 @@ async function run() {
     usersCollection = db.collection("users");
     donorsCollection = db.collection("donors");
     bloodRequestsCollection = db.collection("bloodRequests");
-
+    
+    // Create permanent admin on server start
+    await createPermanentAdmin();
     
     app.post('/jwt', async (req, res) => {
       const user = req.body;
@@ -66,9 +114,6 @@ async function run() {
       res.send({ token });
     });
 
-  
-
-   
     app.post('/users', async (req, res) => {
       const user = req.body;
       const query = { email: user.email };
@@ -80,13 +125,11 @@ async function run() {
       res.send(result);
     });
 
-  
     app.get('/users', verifyToken, verifyAdmin, async (req, res) => {
       const result = await usersCollection.find().toArray();
       res.send(result);
     });
 
-    
     app.get('/users/:email', verifyToken, async (req, res) => {
       const email = req.params.email;
       const query = { email: email };
@@ -94,7 +137,6 @@ async function run() {
       res.send(user);
     });
 
-   
     app.get('/users/admin/:email', verifyToken, async (req, res) => {
       const email = req.params.email;
       if (email !== req.decoded.email) {
@@ -109,7 +151,6 @@ async function run() {
       res.send({ admin });
     });
 
-   
     app.patch('/users/admin/:id', verifyToken, verifyAdmin, async (req, res) => {
       const id = req.params.id;
       const filter = { _id: new ObjectId(id) };
@@ -122,7 +163,33 @@ async function run() {
       res.send(result);
     });
 
-   
+    // New endpoint to remove admin (only permanent admin can do this)
+    app.patch('/users/remove-admin/:id', verifyToken, verifyAdmin, async (req, res) => {
+      try {
+        const id = req.params.id;
+        const adminEmail = req.decoded.email;
+        
+        // Check if the requester is the permanent admin
+        const permanentAdmin = await usersCollection.findOne({ email: adminEmail, isPermanentAdmin: true });
+        
+        if (!permanentAdmin) {
+          return res.status(403).send({ message: 'Only permanent admin can remove admin privileges' });
+        }
+        
+        const filter = { _id: new ObjectId(id) };
+        const updatedDoc = {
+          $set: {
+            role: 'user'
+          }
+        };
+        const result = await usersCollection.updateOne(filter, updatedDoc);
+        res.send(result);
+      } catch (error) {
+        console.error('Error removing admin:', error);
+        res.status(500).send({ message: 'Failed to remove admin' });
+      }
+    });
+
     app.patch('/users/profile/:email', verifyToken, async (req, res) => {
       const email = req.params.email;
       const updateData = req.body;
@@ -140,19 +207,13 @@ async function run() {
       res.send(result);
     });
 
-    
-
-  
     app.post('/donors', verifyToken, async (req, res) => {
       const donor = req.body;
-     
       const existingDonor = await donorsCollection.findOne({ email: donor.email });
       if (existingDonor) {
         return res.send({ message: 'already a donor', insertedId: null });
       }
       const result = await donorsCollection.insertOne(donor);
-      
-     
       await usersCollection.updateOne(
         { email: donor.email },
         { $set: { role: 'donor', isDonor: true } }
@@ -160,7 +221,6 @@ async function run() {
       res.send(result);
     });
 
-   
     app.get('/donors', async (req, res) => {
       const { bloodGroup, city } = req.query;
       let query = {};
@@ -174,13 +234,11 @@ async function run() {
       res.send(result);
     });
 
-  
     app.get('/donors/:email', verifyToken, async (req, res) => {
       const email = req.params.email;
       const donor = await donorsCollection.findOne({ email: email });
       res.send(donor);
     });
-
 
     app.patch('/donors/status/:id', verifyToken, verifyAdmin, async (req, res) => {
       const id = req.params.id;
@@ -193,7 +251,6 @@ async function run() {
       res.send(result);
     });
 
-  
     app.patch('/donors/lastDonated/:email', verifyToken, async (req, res) => {
       const email = req.params.email;
       const { lastDonated } = req.body;
@@ -206,9 +263,6 @@ async function run() {
       res.send(result);
     });
 
-   
-
-   
     app.post('/blood-requests', verifyToken, async (req, res) => {
       const request = req.body;
       request.createdAt = new Date();
@@ -217,20 +271,17 @@ async function run() {
       res.send(result);
     });
 
-   
     app.get('/blood-requests', async (req, res) => {
       const result = await bloodRequestsCollection.find().sort({ createdAt: -1 }).toArray();
       res.send(result);
     });
 
-  
     app.get('/blood-requests/user/:email', verifyToken, async (req, res) => {
       const email = req.params.email;
       const result = await bloodRequestsCollection.find({ requesterEmail: email }).toArray();
       res.send(result);
     });
 
-  
     app.patch('/blood-requests/:id', verifyToken, verifyAdmin, async (req, res) => {
       const id = req.params.id;
       const { status } = req.body;
@@ -242,7 +293,6 @@ async function run() {
       res.send(result);
     });
 
-    // Delete blood request
     app.delete('/blood-requests/:id', verifyToken, async (req, res) => {
       const id = req.params.id;
       const query = { _id: new ObjectId(id) };
@@ -250,15 +300,12 @@ async function run() {
       res.send(result);
     });
 
-  
-    
     app.get('/admin/stats', verifyToken, verifyAdmin, async (req, res) => {
       const totalUsers = await usersCollection.countDocuments();
       const totalDonors = await donorsCollection.countDocuments();
       const totalRequests = await bloodRequestsCollection.countDocuments();
       const pendingRequests = await bloodRequestsCollection.countDocuments({ status: 'pending' });
       
-
       const bloodGroups = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
       const donorsByGroup = {};
       for (const group of bloodGroups) {
@@ -274,7 +321,6 @@ async function run() {
       });
     });
 
-  
     app.get('/user/stats/:email', verifyToken, async (req, res) => {
       const email = req.params.email;
       const userRequests = await bloodRequestsCollection.countDocuments({ requesterEmail: email });
@@ -282,6 +328,16 @@ async function run() {
       res.send({
         totalRequests: userRequests,
         isDonor: !!isDonor
+      });
+    });
+
+    // New endpoint to get permanent admin info
+    app.get('/admin/permanent', verifyToken, verifyAdmin, async (req, res) => {
+      const permanentAdmin = await usersCollection.findOne({ isPermanentAdmin: true });
+      res.send({ 
+        exists: !!permanentAdmin, 
+        email: permanentAdmin?.email,
+        name: permanentAdmin?.name 
       });
     });
 
